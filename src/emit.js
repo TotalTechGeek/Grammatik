@@ -11,6 +11,7 @@ import { usesOuterScope } from './plan.js'
 import { emitMethodsBlock, evaluateMethodsBlock } from './methodsblock.js'
 import { createValueMethods } from './values.js'
 import { Compiler, LogicEngine } from 'json-logic-engine'
+import { UNLIMITED } from './limits.js'
 
 /**
  * Things the engine's compiler can emit that a generated file has no way to
@@ -22,7 +23,11 @@ import { Compiler, LogicEngine } from 'json-logic-engine'
  * the semantic methods the caller registers, and a generated file can hold one
  * of those itself.
  */
-const UNSUPPORTED = /\b(coerceArray|precoerceNumber|compareCheck|assertAllowedDepth|assertSize|asyncIterators|notTraversed)\b|(?<!engine\.)\bmethods\[|engine\.(?!methods\b)/
+const UNSUPPORTED = /\b(coerceArray|precoerceNumber|toNumber|compareCheck|checkOperands|chainLink|assertAllowedDepth|assertSize|assertList|mergeArrays|startLoop|asyncIterators|notTraversed|_t\d+)\b|(?<!engine\.)\bmethods\[|engine\.(?!methods\b)/
+
+// `cat` compiles to a check of the result's length. No limit applies to a grammar's actions, so a generated file that
+// has no engine to get the check from can do without it.
+const STRING_CHECK = 'const assertString = (text) => text\n'
 
 /**
  * Tries to compile one action to inlinable source.
@@ -56,7 +61,8 @@ function inlineAction (logic, engine) {
       source,
       values,
       needsMethods: source.includes('engine.methods'),
-      needsAbove: /\babove\b/.test(source)
+      needsAbove: /\babove\b/.test(source),
+      needsAssertString: /\bassertString\(/.test(source)
     }
   } catch {
     return null
@@ -195,12 +201,14 @@ export function emitModule (spec, options = {}) {
   // evaluated in place; the CLI resolves those as a module and passes them in,
   // and without that the actions simply ship as data.
   const blockMethods = block && !semanticMethods ? tryEvaluate(methodsBlock) : null
-  const compileEngine = new LogicEngine()
+  // Some actions are worked out while generating, so no limit applies here either.
+  const compileEngine = new LogicEngine(undefined, UNLIMITED)
   for (const [name, method] of Object.entries(createValueMethods())) compileEngine.addMethod(name, method)
   for (const [name, method] of Object.entries(semanticMethods || blockMethods || {})) compileEngine.addMethod(name, method)
 
   let needsEngine = execution === 'interpreted'
   let needsAbove = false
+  let needsAssertString = false
 
   const emitAction = (logic) => {
     if (usesOuterScope(logic) || execution === 'interpreted') {
@@ -213,6 +221,7 @@ export function emitModule (spec, options = {}) {
       return `action(${literal(logic, 2)})`
     }
     if (inlined.needsAbove) needsAbove = true
+    if (inlined.needsAssertString) needsAssertString = true
     const body = `(context) => { let prev; return ${inlined.source} }`
     return inlined.values ? `((values) => ${body})(${inlined.values})` : body
   }
@@ -295,7 +304,7 @@ ${engineFree
 // of the methods below. Nothing here imports json-logic-engine.
 const M = Object.create(null)
 const engine = { methods: M }
-${needsAbove ? 'const above = []\n' : ''}
+${needsAbove ? 'const above = []\n' : ''}${needsAssertString ? STRING_CHECK : ''}
 /**
  * Semantic methods the grammar refers to. Pass the same object you would give
  * \`createParser\`; anything the actions call must be registered before use.
@@ -306,9 +315,10 @@ function registerMethods (methods) {
   }
   return engine
 }`
-  : `const engine = new LogicEngine()
+  : `// The actions run over lists as long as the input makes them, so the engine's size limits are off.
+const engine = new LogicEngine(undefined, { maxArrayLength: Infinity, maxStringLength: Infinity, maxIterations: Infinity, maxRuleDepth: Infinity })
 for (const [name, method] of Object.entries(createValueMethods())) engine.addMethod(name, method)
-${needsAbove ? 'const above = []\n' : ''}
+${needsAbove ? 'const above = []\n' : ''}${needsAssertString ? STRING_CHECK : ''}
 /**
  * Semantic methods the grammar refers to. Pass the same object you would give
  * \`createParser\`; anything the actions call must be registered before use.

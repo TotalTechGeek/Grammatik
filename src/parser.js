@@ -2,6 +2,7 @@
 'use strict'
 
 import { LogicEngine } from 'json-logic-engine'
+import { UNLIMITED } from './limits.js'
 
 import { createLexer } from './lexer.js'
 import { createMethods } from './methods.js'
@@ -139,7 +140,7 @@ export function createParser (spec, options = {}) {
   const analysis = analyze(rules, { tokenNames: lexer.tokenNames })
   if (validate && analysis.errors.length > 0) throw new GrammarError(analysis.errors)
 
-  const engine = new LogicEngine()
+  const engine = new LogicEngine(undefined, UNLIMITED)
   for (const [name, method] of Object.entries(createMethods())) engine.addMethod(name, method)
   // Value methods before the caller's, so a grammar can override one.
   for (const [name, method] of Object.entries(createValueMethods())) engine.addMethod(name, method)
